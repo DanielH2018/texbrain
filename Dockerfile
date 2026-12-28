@@ -19,7 +19,7 @@ RUN pnpm build
 # nginx-unprivileged rather than nginx: it listens on 8080 and runs as uid 101,
 # so the image needs no root and works under readOnlyRootFilesystem with only
 # /var/cache/nginx and /etc/nginx/tmp mounted writable.
-FROM nginxinc/nginx-unprivileged:alpine
+FROM nginx/nginx-unprivileged:alpine
 
 COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /src/build /usr/share/nginx/html
