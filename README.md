@@ -23,6 +23,12 @@ texbrain is a full LaTeX editor that compiles your `.tex` files to PDF directly 
 
 You can open a local project folder, edit your files, see the PDF update, commit your changes, and push to GitHub. All from one tab.
 
+Type, and the PDF follows a second after you stop:
+
+<p align="center">
+  <img src="docs/latex.gif" alt="A line and a formula typed into main.tex, the PDF shows them a second later" width="800" />
+</p>
+
 ## Features
 
 - **LaTeX compilation in the browser.** Uses a WebAssembly port of pdfTeX (SwiftLaTeX). Your `.tex` files are compiled to PDF without ever leaving your machine. Packages are loaded on demand and cached locally, so the first compile only downloads what your document actually uses. Recompilations take 1 to 5 seconds depending on project complexity.
@@ -77,6 +83,19 @@ A few things to know:
 - The token is stored in your browser's localStorage and nowhere else. Remove it in the settings when you are on a shared computer.
 - When both sides changed the same lines, nothing is touched and you get told which files, so you can sort it out in a terminal. Conflict resolution inside the editor is on the list.
 
+## Bridge
+
+The bridge connects TeXbrain to [brainBRIDGE](https://github.com/swimmingbrain/brainbridge), a small server on your computer, so a coding agent can write into your project, compile it and look at the PDF, for example to write up a page of your handwritten notes from [braiNOTES](https://github.com/swimmingbrain/brainotes).
+
+<p align="center">
+  <img src="docs/bridge.gif" alt="Bridge: connect from the palette turns the status bar segment green, the server puts a section and a table into main.tex and the PDF follows, the braiNOTES button opens the linked notebook" width="800" />
+</p>
+
+- Open [tex.swimmingbrain.dev/editor?bridge](https://tex.swimmingbrain.dev/editor?bridge) or run `Bridge: connect` from the command palette. Allow the local connection when the browser asks and the Bridge segment in the status bar turns green. `Bridge: disconnect` switches it off.
+- `Link braiNOTES notebook` in the palette ties the project to a notebook, the braiNOTES button in the top bar then opens it.
+- Every edit that comes over the bridge is one undo step in the editor.
+- The socket only goes to 127.0.0.1, your files still never leave your computer.
+
 ## Known limitations
 
 - **pdfTeX only.** No XeTeX or LuaTeX, so `fontspec`, `polyglossia`, the TikZ `graphdrawing` library and anything else that needs them won't compile.
@@ -85,6 +104,7 @@ A few things to know:
 - **Git remotes need a CORS proxy.** Browsers can't speak the git protocol directly. The default proxy is configurable, see below.
 - **No merge conflict resolution in the editor.** A pull or merge that conflicts is aborted and tells you which files, the rest is a job for a terminal. Submodules, symlinks and git LFS are not supported either.
 - **Direct folder access is Chromium only.** Firefox and Safari fall back to a virtual filesystem, see [Browser support](#browser-support).
+- **The compiler runs in the folder of the main file.** Like `cd thesis && pdflatex main.tex` would, so one repository can hold several documents in folders of their own and `\input{chapters/intro}` means the folder next to the main file. Files above that folder, as in `\input{../shared/macros}`, are out of the compiler's reach.
 
 ## Security and privacy
 

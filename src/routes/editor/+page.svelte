@@ -13,8 +13,9 @@
   import { locateByNeedle, type Problem } from '$lib/compiler/log';
   import type { EditorView } from '@codemirror/view';
   import type { Snippet as SnippetDef } from '$lib/snippets/index';
-  import { compileLaTeX, warmup } from '$lib/compiler/latex-engine';
+  import { compileLaTeX, resetWorkDir, warmup } from '$lib/compiler/latex-engine';
   import { injectImagePlaceholders, findMissingIncludes, buildIncludeMap } from '$lib/compiler/scan';
+  import { viewFromWorkDir, projectPath } from '$lib/compiler/work-dir';
   import { readProjectFiles } from '$lib/fs/read-project';
   import { parseLog, capLogLines } from '$lib/compiler/log';
   import welcomeTex from '$lib/templates/welcome.tex?raw';
@@ -29,6 +30,10 @@
     openRepo as gitOpenRepo, initRepo as gitInitRepo, refreshGitState, notifyFilesChanged,
     stageAll as gitStageAll, commit as gitCommit, hasAuthor as gitHasAuthor
   } from '$lib/git/engine';
+  import { installBridge } from '$lib/bridge/connection';
+  import { setEditorHooks } from '$lib/bridge/hooks';
+  import { bridgeCommands } from '$lib/bridge/palette';
+  import { openProjectFromUrl } from '$lib/bridge/projects';
 
   import Logo from '$lib/ui/Logo.svelte';
   import TabBar from '$lib/ui/TabBar.svelte';
@@ -44,6 +49,7 @@
   import CollabPanel from '$lib/ui/CollabPanel.svelte';
   import GitPanel from '$lib/ui/GitPanel.svelte';
   import DrawioEditor from '$lib/ui/DrawioEditor.svelte';
+  import NotesButton from '$lib/ui/NotesButton.svelte';
 
   let editorView: EditorView | null = null;
   let pdfData: Uint8Array | undefined = undefined;
@@ -288,6 +294,8 @@
   // the same warning after every pause in typing would be noise, so a
   // missing file is mentioned once until the list changes
   let lastMissingNote = '';
+  // the folder the last compile ran in, null before the first one
+  let lastWorkDir: string | null = null;
 
   async function doCompile(auto = false) {
     const af = get(activeFile);
@@ -354,15 +362,25 @@
 
       const mainFile = get(entryPoint) || af.path || af.name;
 
-      const includeMap = buildIncludeMap(projectFiles, mainFile);
-      includeOrder = includeMap.order;
+      // the compiler runs in the folder of the main file, as it would on a
+      // desktop, so the project goes over relative to that folder
+      const view = viewFromWorkDir(mainFile, projectFiles, binaryFiles);
+      // aux files and leftovers of a main file in another folder must not
+      // meet this one
+      if (view.dir !== lastWorkDir) {
+        resetWorkDir();
+        lastWorkDir = view.dir;
+      }
+
+      const includeMap = buildIncludeMap(view.files, view.mainFile);
+      includeOrder = includeMap.order.map(inc => ({ ...inc, path: projectPath(view.dir, inc.path) }));
       totalDocLines = includeMap.totalLines;
 
       // included files that aren't part of the project would silently drop
       // content (or worse, resolve against texlive), so warn upfront
-      const missingIncludes = findMissingIncludes(projectFiles, mainFile);
+      const missingIncludes = findMissingIncludes(view.files, view.mainFile);
       // missing images get a gray placeholder so the compile still succeeds
-      const missingImages = injectImagePlaceholders(projectFiles, binaryFiles);
+      const missingImages = injectImagePlaceholders(view.files, view.binaryFiles);
       const missingNote = missingIncludes.join(',') + '|' + missingImages.join(',');
       if (missingNote !== lastMissingNote) {
         lastMissingNote = missingNote;
@@ -390,15 +408,20 @@
       pdfViewer?.setScrollTarget(computeDocumentFraction(), compileContext);
 
       const result = await Promise.race([
-        compileLaTeX(mainFile, projectFiles, binaryFiles),
+        compileLaTeX(view.mainFile, view.files, view.binaryFiles),
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error('compilation timed out after 180s')), 180_000))
       ]);
 
       const { problems, cleanedLines } = parseLog(result.log || '');
       // tex gives no line for a missing package or a runaway argument, the
       // sources usually do
-      locateByNeedle(problems, projectFiles);
-      for (const p of problems) if (!p.file) { p.file = mainFile; p.inPackage = false; }
+      locateByNeedle(problems, view.files);
+      // the compiler named files relative to its folder, the editor wants
+      // them as they are in the project
+      for (const p of problems) {
+        if (!p.file) { p.file = mainFile; p.inPackage = false; }
+        else if (!p.inPackage) p.file = projectPath(view.dir, p.file);
+      }
       compileProblems.set(problems);
       compileRawLog.set(result.log || '');
 
@@ -580,6 +603,7 @@
     { id: 'preview', label: 'Show Preview', shortcut: '', action: () => previewTab.set('preview'), category: 'view' },
     { id: 'log', label: 'Show Log', shortcut: '', action: () => previewTab.set('log'), category: 'view' },
     { id: 'git', label: 'Toggle Git Panel', shortcut: 'Ctrl+G', action: toggleGitPanel, category: 'view' },
+    ...bridgeCommands,
   ];
 
   // git works on the project folder, single files have nothing to track
@@ -826,8 +850,15 @@
     function onFocus() { notifyFilesChanged(0); }
     window.addEventListener('focus', onFocus);
 
+    // brainbridge reaches what only this page holds through these
+    setEditorHooks({ view: () => editorView, compile: () => doCompile(), compiling: () => compiling, pdf: () => pdfData });
+    const removeBridge = installBridge();
+    void openProjectFromUrl();
+
     return () => {
       unobserveCompile?.();
+      removeBridge();
+      setEditorHooks(null);
       window.removeEventListener('beforeunload', onBeforeUnload);
       window.removeEventListener('focus', onFocus);
     };
@@ -893,6 +924,7 @@
         <span>Git</span>
         {#if $gitChangeCount > 0}<span class="git-change-badge">{$gitChangeCount}</span>{/if}
       </button>
+      <NotesButton />
       <button class="action-btn collab-soon" disabled title="Collaboration coming soon">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="6" cy="6" r="2.5" stroke="currentColor" stroke-width="1.2"/><path d="M1 13c0-2.2 2.2-4 5-4s5 1.8 5 4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><circle cx="11.5" cy="5" r="2" stroke="currentColor" stroke-width="1.1"/><path d="M14.5 12c0-1.7-1.3-3-3-3" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg>
         <span>Collab</span>
